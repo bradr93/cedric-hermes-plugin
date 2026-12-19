@@ -59,7 +59,7 @@ _PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 #: Hermes's ``--ref`` takes only a full commit (``plugins_cmd_git._EXACT_COMMIT_RE``).
 _COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 #: Where an install with no record of its own came from (the default branch).
-DEFAULT_SOURCE = "bradr93/cedric-bot-app/plugin"
+DEFAULT_SOURCE = "bradr93/cedric-hermes-plugin"
 
 
 @dataclass(frozen=True)

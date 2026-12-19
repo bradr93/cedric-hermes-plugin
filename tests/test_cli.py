@@ -277,7 +277,7 @@ def test_without_an_install_record_the_command_says_it_uses_the_default_branch(s
     b = plugin_module("bots")
     code, out, _ = enable_all(store, [b.Bot("scout", "missing")],
                               {"scout": b.Outcome("scout", "failed", reason="x")}, source=b.Source(b.DEFAULT_SOURCE))
-    assert "plugins install bradr93/cedric-bot-app/plugin --force --enable" in out
+    assert "plugins install bradr93/cedric-hermes-plugin --force --enable" in out
     assert "--ref" not in out and "default branch" in out
 
 

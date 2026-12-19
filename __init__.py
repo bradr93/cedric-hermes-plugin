@@ -461,6 +461,18 @@ def _register_rpc(ctx, store, setting) -> None:
 
         return {"bots": [b.as_dict() for b in bots.report()], "version": VERSION}
 
+    def strays_list(params, *, session_id=None, **kwargs):
+        """#465: broken copies of this plugin an earlier install left in this server's
+        ``plugins/`` (``strays.py``) → ``{strays: [{name, folder, reason, source}]}``. Read only:
+        the app removes each through Hermes's own ``DELETE /api/dashboard/agent-plugins/<name>``."""
+        from . import bots, strays
+
+        own = Path(__file__).resolve().parent
+        found = strays.find(own.parent, bots.read_source(own.parent).identifier)
+        return {"strays": [s.as_dict() for s in found if Path(s.folder).resolve() != own]}
+
+    ctx.register_rpc("strays.list", strays_list)
+
     def bots_enable(params, *, session_id=None, **kwargs):
         """#209: ``{bot}`` → turns this plugin on for that bot, from this copy (``bots.turn_on``).
         The bot is named in ``bot``, not ``profile``: Hermes would route a ``profile`` call to that

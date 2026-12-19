@@ -175,7 +175,7 @@ def test_without_an_install_record_it_says_how_to_reinstall(root):
     """Hermes won't publish a plugin without its install record (a hand-copied root)."""
     bots = plugin_module("bots")
     (root / "plugins" / ".install-metadata.json").unlink()
-    assert bots.read_source(root / "plugins") == bots.Source("bradr93/cedric-bot-app/plugin")
+    assert bots.read_source(root / "plugins") == bots.Source("bradr93/cedric-hermes-plugin")
     outcome = bots.turn_on("scout", root=root, own=root / "plugins" / "cedric")
     assert outcome.result == "failed" and "hermes -p default plugins install" in outcome.reason
     assert not (root / "profiles" / "scout" / "plugins" / "cedric").exists()

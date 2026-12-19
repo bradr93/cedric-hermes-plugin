@@ -1,9 +1,10 @@
 # Cedric plugin for Hermes
 
-The Hermes side of the [Cedric](https://github.com/bradr93/cedric-bot-app) iPhone app.
+The Hermes side of the Cedric iPhone app. This repo is published from the app's own repo: open
+issues and changes there, not here.
 
 ```
-hermes plugins install bradr93/cedric-bot-app/plugin --enable
+hermes plugins install bradr93/cedric-hermes-plugin --enable
 hermes cedric enable-all
 hermes gateway restart
 ```
@@ -32,7 +33,7 @@ If that fails, `enable-all` prints one command that installs the same commit wit
 installer instead:
 
 ```
-for b in scout pip; do hermes -p "$b" plugins install https://github.com/bradr93/cedric-bot-app.git#plugin --ref <commit> --force --enable; done && hermes gateway restart
+for b in scout pip; do hermes -p "$b" plugins install https://github.com/bradr93/cedric-hermes-plugin.git --ref <commit> --force --enable; done && hermes gateway restart
 ```
 
 `--ref` matters: without it Hermes clones the default branch, which may not have this version.
@@ -58,6 +59,11 @@ for b in scout pip; do hermes -p "$b" plugins install https://github.com/bradr93
 | `mail-draft` | 0.6.4 | `mail.draft.check` checks the connected IMAP account and bot. `mail.draft` exports the parent, appends one MIME reply to Drafts and marks it as a draft. No SMTP or Send grant. |
 | `pins`     | 0.8.0 | `plugin.cedric.pins.list | add | remove {profile?, session_id, row_id?, snippet?}`: each chat's pinned messages, kept in the bot's `pins.db`; the bot is told about them on every turn of that chat when they change (`pins.py`, below) |
 | `apple-reminders` | 0.8.1 | `plugin.cedric.reminders.skip_occurrence {bot, job_id, expected_next_run_at}`: a repeating reminder ticked in Apple Reminders before it's due skips that one run; later runs stay (`reminders.py`, #404) |
+
+Since 0.8.2, `plugin.cedric.strays.list` names copies of this plugin an earlier update left in
+another folder of `plugins/` (Hermes's own install records: from Cedric's source, with no
+manifest or a second `name: cedric`). The app removes them through Hermes after an update
+(`strays.py`, #465). It isn't in `features`: the app just asks, and an older plugin doesn't answer.
 
 Settings, all optional (`hermes config set plugins.entries.cedric.settings.<name> <value>`):
 
