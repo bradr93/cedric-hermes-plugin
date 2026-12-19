@@ -1,0 +1,23 @@
+name: cedric
+version: 0.8.1
+manifest_version: 2
+api_version: 1
+description: "Pairs the Cedric iPhone app with this Hermes by QR code, manages paired devices, logs what each bot made for the app's Made tab, registers the app's push tokens with Cedric's push relay, turns on bot-to-bot handoffs, sends messages you scheduled in the app at their time, and keeps each chat's pinned messages."
+author: Brad Richards
+license: MIT
+homepage: https://github.com/bradr93/cedric-bot-app
+tags: [mobile, ios, pairing, push]
+provides_hooks: [pre_tool_call, post_tool_call, pre_llm_call, post_llm_call]
+# No config_schema on purpose (#169): Hermes would list it at install and ask "Edit these now?".
+# The iPhone's address fills itself; see address.py. To set it by hand:
+#   hermes config set plugins.entries.cedric.settings.address http://hermes-vm.tail1234.ts.net:9119
+# The push relay defaults to http://127.0.0.1:8651 (dashboard/plugin_api.py). To change it:
+#   hermes config set plugins.entries.cedric.settings.relay_url http://127.0.0.1:8651
+# Handoffs (#48) add Hermes's `hermes-bots` marker to each bot's profile.yaml. To stop that:
+#   hermes config set plugins.entries.cedric.settings.handoffs off
+# Before a bot messages another bot (#240), Hermes asks you through its approval gate. To send
+# handoffs without asking:
+#   hermes config set plugins.entries.cedric.settings.handoff_review off
+# Turns sent from the Cedric app (#311) get a short hidden note: reply for a phone, and which
+# cards Cedric draws. To stop it:
+#   hermes config set plugins.entries.cedric.settings.turn_context off
