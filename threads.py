@@ -19,7 +19,9 @@ The replies line counts messages, like Slack (#508): your messages and the bot's
 the boundary. Not the bot's lines before a tool (step lines), tool calls, tool results, hidden or
 failed-turn rows, or a compaction's summary. Hermes's ``display_count`` counts every shown row,
 tools included (a 4-tool turn is 8 of them), so it isn't used; ``base_count`` (``display_count``
-at link time) is still written for older plugins reading the same ``threads.db``.
+at link time) is still written for older plugins reading the same ``threads.db``. Each thread
+also carries its newest such message as ``last_reply: {role, snippet}`` (null with no replies):
+the card under the source previews it (0.9.2; an older plugin's card shows the count alone).
 
 The app links a thread right after Hermes branches it and before its first message goes. Linking the same thread again answers the link it
 already has (a retried Send). One thread per message: a second one is refused.
@@ -261,12 +263,29 @@ def is_reply(row, following) -> bool:
     return True
 
 
-def _replies(store, link: Link, root: str, tip: str) -> int:
+def _text_of(content: Any) -> str:
+    """A reply's words: the text, or a photo or file turn's text parts ("" when it has none)."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(str(p.get("text") or "") for p in content
+                         if isinstance(p, dict) and p.get("type") in (None, "text")).strip()
+    return ""
+
+
+def _replies(store, link: Link, root: str, tip: str) -> tuple[int, Optional[dict]]:
+    """The reply count and the newest reply (``{role, snippet}``, the card's preview), from one
+    read. The newest is the last row ``is_reply`` counts, so the preview never shows a tool row or
+    a step line; its snippet is trimmed like the source's (``source_of``), "" for a photo alone."""
     try:
         rows = _rows_after(store, tip, link.boundary, lineage=tip != root)
     except Exception:
-        return 0
-    return sum(1 for row, following in zip(rows, rows[1:] + [None]) if is_reply(row, following))
+        return 0, None
+    shown = [row for row, following in zip(rows, rows[1:] + [None]) if is_reply(row, following)]
+    if not shown:
+        return 0, None
+    newest = shown[-1]
+    return len(shown), {"role": str(newest.role), "snippet": source_of(_text_of(getattr(newest, "content", None)))}
 
 
 def _state(store, link: Link) -> Optional[dict]:
@@ -275,7 +294,7 @@ def _state(store, link: Link) -> Optional[dict]:
     record = _record(store, tip) or _record(store, root)
     if record is None:
         return None
-    replies = _replies(store, link, root, tip)
+    replies, last_reply = _replies(store, link, root, tip)
     last = getattr(record, "last_activity_at", None)
     return {
         "thread_session_id": tip,
@@ -286,6 +305,7 @@ def _state(store, link: Link) -> Optional[dict]:
         "created_at": link.created_at,
         "replies": replies,
         "last_reply_at": float(last) if replies and last else None,
+        "last_reply": last_reply,
         "source_gone": _pins._visible(store, link.chat_key, link.row_id) is None,
     }
 

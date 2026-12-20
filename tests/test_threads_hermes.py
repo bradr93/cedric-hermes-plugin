@@ -125,6 +125,23 @@ def test_a_turn_that_used_tools_is_two_replies(hermes):
     assert _replies(hermes) == 4
 
 
+def _last_reply(hermes):
+    [thread] = hermes.rpc("threads.list", {"session_id": "s-bot"})["threads"]
+    return thread["last_reply"]
+
+
+def test_the_newest_reply_is_previewed_past_tool_rows(hermes):
+    """The card's preview: the answer after the tools, never a step line or a tool result."""
+    _linked(hermes)
+    assert _last_reply(hermes) is None
+    hermes.say("s-thread", "user", "Any delays on the 10:03?")
+    assert _last_reply(hermes) == {"role": "user", "snippet": "Any delays on the 10:03?"}
+    hermes.tool_turn("s-thread", "And the 11:03?", "Also on time.")
+    assert _last_reply(hermes) == {"role": "assistant", "snippet": "Also on time."}
+    hermes.compact("s-thread", [("user", "[Summary of the chat so far]", True), ("assistant", "Also on time.", False)])
+    assert _last_reply(hermes) == {"role": "assistant", "snippet": "Also on time."}
+
+
 def test_a_compacted_thread_keeps_its_count(hermes):
     """Hermes compacts in place: the display read keeps the originals, the summary isn't a reply."""
     _linked(hermes)

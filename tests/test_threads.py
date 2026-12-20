@@ -161,6 +161,37 @@ def test_replies_skip_step_lines_hidden_rows_and_summaries(tmp_path, hermes):
     assert shown["replies"] == 2
 
 
+def test_last_reply_is_the_newest_message_not_a_tool_row(tmp_path, hermes):
+    """The card's preview (#508): the newest message the count counts, never a step line or tool."""
+    answer = link(tmp_path, hermes, boundary=hermes.branch("chat", "thread"))
+    assert answer["thread"]["last_reply"] is None
+    hermes.say("thread", "user", content="Can you check the 09:33?")
+    [shown] = listed(tmp_path, hermes)
+    assert shown["last_reply"] == {"role": "user", "snippet": "Can you check the 09:33?"}
+    hermes.say("thread", "assistant", content="Let me look", tool_calls=[{"id": "c"}])
+    hermes.say("thread", "tool", content="{\"fare\": 41}")
+    hermes.say("thread", "assistant", content="  The 09:33 is cheaper if you can leave earlier.\n")
+    hermes.say("thread", "assistant", display_kind="failed_turn", content="Something broke")
+    [shown] = listed(tmp_path, hermes)
+    assert shown["replies"] == 2
+    assert shown["last_reply"] == {"role": "assistant", "snippet": "The 09:33 is cheaper if you can leave earlier."}
+
+
+def test_last_reply_snippet_is_bounded_and_reads_text_parts(tmp_path, hermes):
+    link(tmp_path, hermes, boundary=hermes.branch("chat", "thread"))
+    hermes.say("thread", "user", content=[{"type": "image_url", "image_url": {"url": "x"}},
+                                          {"type": "text", "text": "What's this?"}])
+    [shown] = listed(tmp_path, hermes)
+    assert shown["last_reply"] == {"role": "user", "snippet": "What's this?"}
+    hermes.say("thread", "user", content=[{"type": "image_url", "image_url": {"url": "x"}}])
+    [shown] = listed(tmp_path, hermes)
+    assert shown["last_reply"] == {"role": "user", "snippet": ""}  # a photo alone: no words
+    hermes.say("thread", "assistant", content="word " * 1000)
+    [shown] = listed(tmp_path, hermes)
+    snippet = shown["last_reply"]["snippet"]
+    assert len(snippet) == threads.MAX_SOURCE and snippet.endswith("…")
+
+
 def test_replies_read_back_only_past_the_boundary(tmp_path, hermes, monkeypatch):
     """The read grows with the replies, not with the copied chat; replies span pages."""
     monkeypatch.setattr(threads, "REPLY_PAGE", 3)

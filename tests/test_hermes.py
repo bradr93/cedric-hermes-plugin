@@ -105,7 +105,7 @@ def ticket(client, access_token):
 def test_hermes_loads_the_plugin(gateway):
     loaded = gateway.manager._plugins["cedric"]
     assert loaded.enabled and not loaded.load_failed, loaded.error
-    assert loaded.manifest.version == "0.9.1"
+    assert loaded.manifest.version == "0.9.2"
     assert "cedric" in gateway.manager._cli_commands
     assert {"plugin.cedric.status", "plugin.cedric.devices.list", "plugin.cedric.devices.revoke",
             "plugin.cedric.address.set", "plugin.cedric.made.list",
@@ -223,7 +223,7 @@ def test_rpc_lists_and_removes_devices(gateway):
     assert [d["id"] for d in listed["devices"]] == [tokens["user_id"]]
     assert "token" not in str(listed)
     assert methods["plugin.cedric.status"]({}, session_id=None) == {
-        "version": "0.9.1", "devices": 1, "address": "", "address_source": "",
+        "version": "0.9.2", "devices": 1, "address": "", "address_source": "",
         "features": ["pairing", "made", "push", "handoffs", "handoff-review", "cards", "usage", "bots", "link-preview",
                      "turn-context", "inbox", "inbox-adopt", "mail-draft", "scheduled", "pins", "apple-reminders",
                      "threads"],
