@@ -59,7 +59,7 @@ for b in scout pip; do hermes -p "$b" plugins install https://github.com/bradr93
 | `mail-draft` | 0.6.4 | `mail.draft.check` checks the connected IMAP account and bot. `mail.draft` exports the parent, appends one MIME reply to Drafts and marks it as a draft. No SMTP or Send grant. |
 | `pins`     | 0.8.0 | `plugin.cedric.pins.list | add | remove {profile?, session_id, row_id?, snippet?}`: each chat's pinned messages, kept in the bot's `pins.db`; the bot is told about them on every turn of that chat when they change (`pins.py`, below) |
 | `apple-reminders` | 0.8.1 | `plugin.cedric.reminders.skip_occurrence {bot, job_id, expected_next_run_at}`: a repeating reminder ticked in Apple Reminders before it's due skips that one run; later runs stay (`reminders.py`, #404) |
-| `threads`  | 0.9.0 | `plugin.cedric.threads.link | list | get {profile?, session_id, thread_session_id?, row_id?, snippet?, boundary_row_id?}`: which Hermes branch is the thread of which message (one per message), with a copy of the message; `list` answers each thread's replies count and last reply time (`threads.py`, #508) |
+| `threads`  | 0.9.0 | `plugin.cedric.threads.link | list | get {profile?, session_id, thread_session_id?, row_id?, snippet?, boundary_row_id?}`: which Hermes branch is the thread of which message (one per message), with a copy of the message; `list` answers each thread's replies count and last reply time (`threads.py`, #508). 0.9.1: the count is messages only (yours and the bot's answers), not tool rows or the bot's lines before a tool (#508) |
 
 Since 0.8.2, `plugin.cedric.strays.list` names copies of this plugin an earlier update left in
 another folder of `plugins/` (Hermes's own install records: from Cedric's source, with no

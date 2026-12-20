@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import stat
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
 
@@ -23,6 +24,8 @@ class FakeHermes:
 
     def __init__(self):
         self.rows: dict[int, tuple[str, str, str]] = {}  # row_id → (session, role, visibility)
+        self.extra: dict[int, dict] = {}  # row_id → tool_calls, compressed_summary, display_kind, content
+        self.reads: list = []
         self.sessions_: dict[str, dict] = {}
         self.lineage_root: dict[str, str] = {}
         self.tip: dict[str, str] = {}
@@ -54,14 +57,38 @@ class FakeHermes:
             def display_count(self, sid):
                 return sum(1 for r in outer.rows.values() if r[0] == sid and r[2] == "active")
 
+            def read_transcript(self, sid, request):
+                """Hermes's DISPLAY read, newest page first (``latest``), chronological in the page."""
+                outer.reads.append(request)
+                sids = {sid, outer.lineage_root.get(sid, sid)} if request.include_lineage else {sid}
+                rows = [SimpleNamespace(id=i, role=r[1], **{"content": "text", "tool_calls": None,
+                                                           "compressed_summary": False, "display_kind": None,
+                                                           **outer.extra.get(i, {})})
+                        for i, r in sorted(outer.rows.items()) if r[0] in sids and r[2] in ("active", "compacted")]
+                end = len(rows) - request.offset
+                return tuple(rows[max(0, end - request.limit):max(0, end)])
+
         self.lineage, self.sessions, self.messages = Lineage(), Sessions(), Messages()
         self.next_row = 1
 
-    def say(self, sid, role, visibility="active"):
+    def say(self, sid, role, visibility="active", **extra):
         row = self.next_row
         self.next_row += 1
         self.rows[row] = (sid, role, visibility)
+        if extra:
+            self.extra[row] = extra
         return row
+
+    def tool_turn(self, sid, tools=4):
+        """One user message and one answer that used ``tools`` tools in two rounds: what the
+        phone showed as "Thought 19s · 4 tools" under one reply."""
+        self.say(sid, "user")
+        for round_ in range(2):
+            self.say(sid, "assistant", tool_calls=[{"id": f"c{round_}"}],
+                     content="Let me look" if round_ == 0 else "")
+            for _ in range(tools // 2):
+                self.say(sid, "tool")
+        self.say(sid, "assistant")
 
     def branch(self, parent, child):
         """Hermes's branch: the parent's shown rows copied into new rows of a new session."""
@@ -77,7 +104,8 @@ class FakeHermes:
 
 
 @pytest.fixture
-def hermes():
+def hermes(monkeypatch):
+    monkeypatch.setattr(threads, "_transcript_read", lambda **fields: SimpleNamespace(**fields))
     fake = FakeHermes()
     fake.sessions_["chat"] = {}
     for role in ("user", "assistant", "user", "assistant"):
@@ -108,6 +136,42 @@ def test_link_then_list_counts_only_replies(tmp_path, hermes):
     hermes.sessions_["thread"]["last_activity_at"] = 2000.0
     [shown] = listed(tmp_path, hermes)
     assert shown["replies"] == 2 and shown["last_reply_at"] == 2000.0
+
+
+def test_replies_count_messages_not_tool_rows(tmp_path, hermes):
+    """#508: one question and one answer that used 4 tools is 2 replies, not 8."""
+    link(tmp_path, hermes, boundary=hermes.branch("chat", "thread"))
+    hermes.tool_turn("thread")
+    assert hermes.messages.display_count("thread") - 4 == 8  # what the phone showed
+    [shown] = listed(tmp_path, hermes)
+    assert shown["replies"] == 2
+
+
+def test_replies_skip_step_lines_hidden_rows_and_summaries(tmp_path, hermes):
+    link(tmp_path, hermes, boundary=hermes.branch("chat", "thread"))
+    hermes.say("thread", "user")
+    hermes.say("thread", "assistant")  # a step line: its tool row follows, no tool_calls stored
+    hermes.say("thread", "tool")
+    hermes.say("thread", "assistant", display_kind="failed_turn")
+    hermes.say("thread", "user", compressed_summary=True)
+    hermes.say("thread", "assistant", content="   ")
+    hermes.say("thread", "system")
+    hermes.say("thread", "assistant", content=[{"type": "text", "text": "Here"}])
+    [shown] = listed(tmp_path, hermes)
+    assert shown["replies"] == 2
+
+
+def test_replies_read_back_only_past_the_boundary(tmp_path, hermes, monkeypatch):
+    """The read grows with the replies, not with the copied chat; replies span pages."""
+    monkeypatch.setattr(threads, "REPLY_PAGE", 3)
+    for role in ("user", "assistant") * 10:
+        hermes.say("chat", role)
+    link(tmp_path, hermes, boundary=hermes.branch("chat", "thread"))
+    hermes.reads.clear()
+    hermes.tool_turn("thread")  # 8 rows: a step line's tool rows cross pages
+    [shown] = listed(tmp_path, hermes)
+    assert shown["replies"] == 2
+    assert [r.offset for r in hermes.reads] == [0, 3, 6]
 
 
 def test_linking_again_answers_the_same_link(tmp_path, hermes):
@@ -181,8 +245,8 @@ def test_a_compacted_thread_answers_its_current_segment(tmp_path, hermes):
     hermes.sessions_["thread-2"] = {"branched_from": None, "last_activity_at": 3000.0}
     hermes.lineage_root["thread-2"] = "thread"
     hermes.tip["thread"] = "thread-2"
-    hermes.say("thread-2", "user")
-    hermes.say("thread-2", "assistant")
+    hermes.say("thread-2", "user", compressed_summary=True)
+    hermes.tool_turn("thread-2")
     [shown] = listed(tmp_path, hermes)
     assert shown["thread_session_id"] == "thread-2" and shown["replies"] == 2
     got = threads.get_thread(tmp_path, {"thread_session_id": "thread-2"}, reader=hermes.reader)

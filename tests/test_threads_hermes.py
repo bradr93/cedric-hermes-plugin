@@ -43,6 +43,28 @@ def hermes(hermes_home):
             return store.messages.append(session_id, NewMessage(role=role, content=text))
 
         @staticmethod
+        def tool_turn(session_id, question, answer):
+            """A turn as Hermes stores one that used 4 tools in two rounds: the question, each
+            round's tool-call line and its tool results, then the answer."""
+            ids = [H.say(session_id, "user", question)]
+            for round_ in range(2):
+                calls = tuple({"id": f"call-{round_}-{n}", "type": "function",
+                               "function": {"name": "web_search", "arguments": "{}"}} for n in range(2))
+                ids.append(store.messages.append(session_id, NewMessage(
+                    role="assistant", content="Let me check the timetable." if round_ == 0 else "", tool_calls=calls)))
+                for call in calls:
+                    ids.append(store.messages.append(session_id, NewMessage(
+                        role="tool", content="{}", tool_call_id=call["id"], tool_name="web_search")))
+            ids.append(H.say(session_id, "assistant", answer))
+            return ids
+
+        @staticmethod
+        def compact(session_id, replacement):
+            return store.messages.compact(session_id, [NewMessage(role=r, content=t, compressed_summary=summary)
+                                                       for r, t, summary in replacement],
+                                          carried_tail_count=1)
+
+        @staticmethod
         def branch(parent, child, turns):
             """What Hermes's branch leaves: a BRANCH session naming the parent, the chat copied
             into its own new rows. Answers the thread's newest row (Cedric's boundary)."""
@@ -79,6 +101,39 @@ def test_link_list_and_count_replies(hermes):
     [thread] = hermes.rpc("threads.list", {"session_id": "s-bot"})["threads"]
     assert thread["thread_session_id"] == "s-thread" and thread["row_id"] == ids[1] and thread["replies"] == 2
     assert thread["boundary_row_id"] == boundary and thread["source_gone"] is False
+
+
+def _linked(hermes):
+    ids = hermes.chat("s-bot", TURNS)
+    boundary = hermes.branch("s-bot", "s-thread", TURNS)
+    hermes.rpc("threads.link", {"session_id": "s-bot", "thread_session_id": "s-thread", "row_id": ids[1],
+                                "snippet": TURNS[1][1], "boundary_row_id": boundary})
+
+
+def _replies(hermes):
+    [thread] = hermes.rpc("threads.list", {"session_id": "s-bot"})["threads"]
+    return thread["replies"]
+
+
+def test_a_turn_that_used_tools_is_two_replies(hermes):
+    """#508: the phone showed "8 replies" for one question and one answer that used 4 tools."""
+    _linked(hermes)
+    hermes.tool_turn("s-thread", "Any delays on the 10:03?", "No delays: it's on time.")
+    assert hermes.messages.display_count("s-thread") - len(TURNS) == 8  # what the old count showed
+    assert _replies(hermes) == 2
+    hermes.tool_turn("s-thread", "And the 11:03?", "Also on time.")
+    assert _replies(hermes) == 4
+
+
+def test_a_compacted_thread_keeps_its_count(hermes):
+    """Hermes compacts in place: the display read keeps the originals, the summary isn't a reply."""
+    _linked(hermes)
+    hermes.tool_turn("s-thread", "Any delays on the 10:03?", "No delays: it's on time.")
+    hermes.compact("s-thread", [("user", "[Summary of the chat so far]", True),
+                                ("assistant", "No delays: it's on time.", False)])
+    assert _replies(hermes) == 2
+    hermes.say("s-thread", "user", "Thanks")
+    assert _replies(hermes) == 3
 
 
 def test_refusals_come_back_as_words(hermes):

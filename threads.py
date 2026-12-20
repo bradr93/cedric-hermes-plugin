@@ -11,13 +11,17 @@ What a link holds:
   ``row_id`` there;
 - the thread's session (its own lineage root) and its **boundary**: the thread's newest row when
   it was linked. A branch copies the chat into new rows (all above the parent's newest), so rows
-  after the boundary are the thread's replies, and ``display_count`` at link time is the count
-  the replies line subtracts;
+  after the boundary are the thread's replies;
 - a copy of the source's text (``MAX_SOURCE``), so a thread whose message a Retry or Edit & resend
   replaced still shows what it was about (TH8).
 
-The app links a thread right after Hermes branches it and before its first message goes, so the
-count at link time is the copied chat only. Linking the same thread again answers the link it
+The replies line counts messages, like Slack (#508): your messages and the bot's answers after
+the boundary. Not the bot's lines before a tool (step lines), tool calls, tool results, hidden or
+failed-turn rows, or a compaction's summary. Hermes's ``display_count`` counts every shown row,
+tools included (a 4-tool turn is 8 of them), so it isn't used; ``base_count`` (``display_count``
+at link time) is still written for older plugins reading the same ``threads.db``.
+
+The app links a thread right after Hermes branches it and before its first message goes. Linking the same thread again answers the link it
 already has (a retried Send). One thread per message: a second one is refused.
 
 Checked on both pins with ``Tools/e2e/capture-threads.py``; see ``docs/research/threads.md``.
@@ -39,7 +43,7 @@ from . import pins as _pins
 
 #: Characters kept of the source message (the sheet shows 3 lines; TH8 shows the saved copy).
 MAX_SOURCE = 2000
-#: Threads one chat can hold (bounds ``list``'s work: one count and one record read each).
+#: Threads one chat can hold (bounds ``list``'s work: one reply read and one record read each).
 MAX_THREADS = 200
 
 _SCHEMA = """
@@ -199,10 +203,70 @@ def _owner(store, row_id: int) -> Optional[str]:
 
 
 def _count(store, session_id: str) -> int:
+    """``display_count`` at link time: kept in ``base_count`` for older plugins, never shown."""
     try:
         return int(store.messages.display_count(session_id))
     except Exception:
         return 0
+
+
+#: Rows the app never draws (``Transcript.hiddenKinds``).
+HIDDEN_KINDS = frozenset({"hidden", "failed_turn"})
+#: Rows per display page read back from the thread's newest end.
+REPLY_PAGE = 200
+
+
+def _has_text(content: Any) -> bool:
+    if isinstance(content, str):
+        return bool(content.strip())
+    if isinstance(content, list):  # a photo or file turn's parts
+        return any(isinstance(p, dict) and (p.get("type") not in (None, "text") or str(p.get("text") or "").strip())
+                   for p in content)
+    return content is not None and content != {}
+
+
+def _transcript_read(**fields):
+    from persistence.conversation.messages import TranscriptRead, TranscriptView
+
+    return TranscriptRead(view=TranscriptView.DISPLAY, **fields)
+
+
+def _rows_after(store, session_id: str, boundary: int, lineage: bool) -> list:
+    """The thread's display rows after ``boundary``, oldest first, read back from the newest end a
+    page at a time, so the read grows with the replies, not with the copied chat. A display read
+    keeps a compaction's archived originals under their own ids, so a compacted thread's copied
+    chat still sits at or below the boundary and its replies above it."""
+    rows: list = []
+    offset = 0
+    while True:
+        page = list(store.messages.read_transcript(
+            session_id, _transcript_read(latest=True, limit=REPLY_PAGE, offset=offset, include_lineage=lineage)))
+        rows[:0] = [row for row in page if int(row.id) > boundary]
+        if len(page) < REPLY_PAGE or any(int(row.id) <= boundary for row in page):
+            return rows
+        offset += REPLY_PAGE
+
+
+def is_reply(row, following) -> bool:
+    """A message the thread shows (the app's ``Transcript.record`` and ``stepLines``): yours, or the
+    bot's answer. Not a tool row, a tool call, the bot's line before a tool, or a summary."""
+    role = getattr(row, "role", None)
+    if role not in ("user", "assistant") or getattr(row, "compressed_summary", False):
+        return False
+    if getattr(row, "display_kind", None) in HIDDEN_KINDS or not _has_text(getattr(row, "content", None)):
+        return False
+    if role == "assistant" and (getattr(row, "tool_calls", None)
+                                or getattr(following, "role", None) == "tool"):
+        return False
+    return True
+
+
+def _replies(store, link: Link, root: str, tip: str) -> int:
+    try:
+        rows = _rows_after(store, tip, link.boundary, lineage=tip != root)
+    except Exception:
+        return 0
+    return sum(1 for row, following in zip(rows, rows[1:] + [None]) if is_reply(row, following))
 
 
 def _state(store, link: Link) -> Optional[dict]:
@@ -211,7 +275,7 @@ def _state(store, link: Link) -> Optional[dict]:
     record = _record(store, tip) or _record(store, root)
     if record is None:
         return None
-    replies = max(0, _count(store, tip) - link.base_count) if tip == root else _count(store, tip)
+    replies = _replies(store, link, root, tip)
     last = getattr(record, "last_activity_at", None)
     return {
         "thread_session_id": tip,
