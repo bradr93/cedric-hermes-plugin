@@ -1,0 +1,122 @@
+"""Threads on a message inside real Hermes (#508): the plugin loaded by Hermes's own plugin
+manager, a branch written to Hermes's own store the way its branch marks one (``lineage_kind``
+BRANCH naming the parent), a rewind done by Hermes's own storage, and the RPCs called through
+Hermes's RPC table. Run on both pins (``Tools/plugin-tests.sh`` and ``--hermes v1.0.3``). The
+gateway's own ``session.mutate branch`` is checked on the rig (``Tools/e2e/capture-threads.py``)
+and in ``RealHermesThreadsTests``."""
+from __future__ import annotations
+
+import pytest
+
+from conftest import hermes_available
+
+pytestmark = pytest.mark.skipif(not hermes_available(), reason="needs Hermes on PYTHONPATH (Tools/plugin-tests.sh)")
+
+
+@pytest.fixture
+def hermes(hermes_home):
+    from hermes_cli.plugins import _reset_plugin_managers_for_tests, discover_plugins, get_plugin_manager
+    from persistence.conversation.messages import NewMessage
+    from persistence.conversation.sessions import NewSession, SessionLineageKind
+    from persistence_assembly import open_persistence, profile_scope
+
+    _reset_plugin_managers_for_tests()
+    discover_plugins(force=True)
+    store = open_persistence(profile_scope(home=hermes_home))
+
+    class H:
+        home = hermes_home
+        messages = store.messages
+        sessions = store.sessions
+
+        @staticmethod
+        def rpc(method, params):
+            return get_plugin_manager()._plugin_rpc_methods[f"plugin.cedric.{method}"](params, session_id=None)
+
+        @staticmethod
+        def chat(session_id, turns, **spec):
+            store.sessions.create(NewSession(session_id=session_id, source="cli", **spec))
+            return [store.messages.append(session_id, NewMessage(role=role, content=text)) for role, text in turns]
+
+        @staticmethod
+        def say(session_id, role, text):
+            return store.messages.append(session_id, NewMessage(role=role, content=text))
+
+        @staticmethod
+        def branch(parent, child, turns):
+            """What Hermes's branch leaves: a BRANCH session naming the parent, the chat copied
+            into its own new rows. Answers the thread's newest row (Cedric's boundary)."""
+            ids = H.chat(child, turns, parent_session_id=parent, lineage_kind=SessionLineageKind.BRANCH)
+            return ids[-1]
+
+    yield H
+    _reset_plugin_managers_for_tests()
+
+
+TURNS = [("user", "When does the 10:03 get in?"), ("assistant", "The 10:03 from King's Cross gets into Leeds at 12:14."),
+         ("user", "And back?"), ("assistant", "The 17:33 back gets in at 19:45.")]
+
+
+def test_status_lists_threads(hermes):
+    assert "threads" in hermes.rpc("status", {})["features"]
+
+
+def test_a_branch_is_marked_as_hermes_marks_one(hermes):
+    hermes.chat("s-bot", TURNS)
+    hermes.branch("s-bot", "s-thread", TURNS)
+    assert hermes.sessions.get("s-thread").branched_from == "s-bot"
+
+
+def test_link_list_and_count_replies(hermes):
+    ids = hermes.chat("s-bot", TURNS)
+    boundary = hermes.branch("s-bot", "s-thread", TURNS)
+    linked = hermes.rpc("threads.link", {"session_id": "s-bot", "thread_session_id": "s-thread", "row_id": ids[1],
+                                         "snippet": TURNS[1][1], "boundary_row_id": boundary})
+    assert linked["chat"] == "s-bot"
+    assert linked["thread"]["role"] == "assistant" and linked["thread"]["replies"] == 0
+    hermes.say("s-thread", "user", "Is there a later one?")
+    hermes.say("s-thread", "assistant", "The 11:03, in at 13:14.")
+    [thread] = hermes.rpc("threads.list", {"session_id": "s-bot"})["threads"]
+    assert thread["thread_session_id"] == "s-thread" and thread["row_id"] == ids[1] and thread["replies"] == 2
+    assert thread["boundary_row_id"] == boundary and thread["source_gone"] is False
+
+
+def test_refusals_come_back_as_words(hermes):
+    ids = hermes.chat("s-bot", TURNS)
+    hermes.chat("s-other", TURNS)
+    row = hermes.say("s-other", "user", "x")
+    refused = hermes.rpc("threads.link", {"session_id": "s-bot", "thread_session_id": "s-other", "row_id": ids[1],
+                                          "snippet": "x", "boundary_row_id": row})
+    assert refused["error"] == "That thread isn't a branch of this chat."
+    assert "session_id" in hermes.rpc("threads.list", {})["error"]
+
+
+def test_a_retried_or_edited_source_keeps_its_thread(hermes):
+    """Retry / Edit & resend (#395) rewind the turn: the thread stays, with the saved copy."""
+    ids = hermes.chat("s-bot", TURNS)
+    boundary = hermes.branch("s-bot", "s-thread", TURNS)
+    hermes.rpc("threads.link", {"session_id": "s-bot", "thread_session_id": "s-thread", "row_id": ids[3],
+                                "snippet": TURNS[3][1], "boundary_row_id": boundary})
+    hermes.messages.rewind_user_turn("s-bot", 1)  # the second user turn and its reply
+    [thread] = hermes.rpc("threads.list", {"session_id": "s-bot"})["threads"]
+    assert thread["source_gone"] is True and thread["snippet"] == TURNS[3][1]
+
+
+def test_new_topic_keeps_the_chats_threads(hermes):
+    ids = hermes.chat("s-bot", TURNS)
+    boundary = hermes.branch("s-bot", "s-thread", TURNS)
+    hermes.rpc("threads.link", {"session_id": "s-bot", "thread_session_id": "s-thread", "row_id": ids[1],
+                                "snippet": TURNS[1][1], "boundary_row_id": boundary})
+    hermes.chat("s-fresh", [("user", "New topic")], parent_session_id="s-bot", model_config={"_reset_from": "s-bot"})
+    listed = hermes.rpc("threads.list", {"session_id": "s-fresh"})
+    assert listed["chat"] == "s-bot" and [t["thread_session_id"] for t in listed["threads"]] == ["s-thread"]
+
+
+def test_get_names_the_parent(hermes):
+    ids = hermes.chat("s-bot", TURNS)
+    boundary = hermes.branch("s-bot", "s-thread", TURNS)
+    hermes.rpc("threads.link", {"session_id": "s-bot", "thread_session_id": "s-thread", "row_id": ids[1],
+                                "snippet": TURNS[1][1], "boundary_row_id": boundary})
+    got = hermes.rpc("threads.get", {"thread_session_id": "s-thread"})
+    assert got["chat"] == "s-bot" and got["thread"]["row_id"] == ids[1]
+    assert hermes.rpc("threads.get", {"thread_session_id": "s-bot"}) == {"thread": None, "chat": None}

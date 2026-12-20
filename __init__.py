@@ -33,6 +33,9 @@ through the gateway's own public client contract, so they go with the phone off.
 Eleventh (#398): pinned messages (``pins.py``): ``plugin.cedric.pins.list | add | remove`` keep each
 chat's pins in the bot's own plugin data, and a ``pre_llm_call`` hook tells the bot about them on
 every turn of that chat (only when they changed, or its copy left the context).
+Twelfth (#508): threads on a message (``threads.py``): ``plugin.cedric.threads.link | list | get``
+keep which Hermes branch is the thread of which message, with a copy of the message, so every
+device shows the same replies line.
 
 Eighth (#311): a short hidden note on each turn sent from the Cedric app (``turn_context.py``):
 reply for a phone, and which cards Cedric draws, so another plugin's own cards don't win.
@@ -77,7 +80,7 @@ PLUGIN_ID = "cedric"
 #: What this version can do, for the app to check before it calls (``plugin.cedric.status``).
 FEATURES = ["pairing", "made", "push", "handoffs", "handoff-review", "cards", "usage", "bots", "link-preview",
             "turn-context", "inbox", "inbox-adopt", "mail-draft", "scheduled", "pins",
-            "apple-reminders"]
+            "apple-reminders", "threads"]
 
 
 def _version() -> str:
@@ -543,6 +546,28 @@ def _register_rpc(ctx, store, setting) -> None:
     ctx.register_rpc("pins.list", pins_rpc(lambda m, home, params: m.list_pins(home, params)))
     ctx.register_rpc("pins.add", pins_rpc(lambda m, home, params: m.add_pin(home, params), event=True))
     ctx.register_rpc("pins.remove", pins_rpc(lambda m, home, params: m.remove_pin(home, params), event=True))
+    def threads_rpc(body, event: bool = False):
+        """#508: ``threads.*`` in the bot named by ``profile`` (its own threads.db). A refusal comes
+        back as ``{error: "<sentence>"}``. A new link tells the chat's other viewers."""
+        def handler(params, *, session_id=None, **kwargs):
+            from . import threads
+
+            params = params or {}
+            try:
+                result = body(threads, _profile_home(params.get("profile")), params)
+            except threads.ThreadError as e:
+                return {"error": str(e)}
+            if event and hasattr(ctx, "emit_to_session"):
+                try:
+                    ctx.emit_to_session(str(params.get("session_id")), "threads.changed", {"chat": result.get("chat")})
+                except Exception as e:  # the caller already has the answer
+                    logger.debug("cedric: threads.changed not sent: %s", e)
+            return result
+        return handler
+
+    ctx.register_rpc("threads.list", threads_rpc(lambda m, home, params: m.list_threads(home, params)))
+    ctx.register_rpc("threads.get", threads_rpc(lambda m, home, params: m.get_thread(home, params)))
+    ctx.register_rpc("threads.link", threads_rpc(lambda m, home, params: m.link_thread(home, params), event=True))
     ctx.register_rpc("bots.list", bots_list)
     ctx.register_rpc("bots.enable", bots_enable)
     # Made (#123). Any signed-in client may read any bot's list, like the rest of the socket:
