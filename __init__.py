@@ -80,7 +80,7 @@ PLUGIN_ID = "cedric"
 #: What this version can do, for the app to check before it calls (``plugin.cedric.status``).
 FEATURES = ["pairing", "made", "push", "handoffs", "handoff-review", "cards", "usage", "bots", "link-preview",
             "turn-context", "inbox", "inbox-adopt", "mail-draft", "scheduled", "pins",
-            "apple-reminders", "threads"]
+            "apple-reminders", "threads", "apple-reminder-lists"]
 
 
 def _version() -> str:
@@ -234,6 +234,10 @@ def register(ctx) -> None:
                 return {"action": "block", "message": mail.SEND_BLOCKED} if "himalaya" in text else None
 
         ctx.register_hook("pre_tool_call", gate_mail)
+
+    from . import apple_reminders
+
+    apple_reminders.register(ctx, _active_profile_home)
 
     if hasattr(ctx, "register_rpc"):
         _register_rpc(ctx, store, setting)
