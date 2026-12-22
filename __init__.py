@@ -37,6 +37,9 @@ Twelfth (#508): threads on a message (``threads.py``): ``plugin.cedric.threads.l
 keep which Hermes branch is the thread of which message, with a copy of the message, so every
 device shows the same replies line.
 
+Thirteenth (#559): bots react too (``reactions.py``): the ``cedric_react`` tool, offered only in chats
+Cedric shows, and a note on the next turn about the reactions you left, once each.
+
 Eighth (#311): a short hidden note on each turn sent from the Cedric app (``turn_context.py``):
 reply for a phone, and which cards Cedric draws, so another plugin's own cards don't win.
 
@@ -55,6 +58,9 @@ What ``register`` adds:
 - a sender thread for scheduled messages (#401), stopped on unload (``ctx.on_unload``)
 - a ``pre_llm_call`` hook (#311) that adds ``turn_context.CONTEXT`` to Cedric's own turns only;
   ``plugins.entries.cedric.settings.turn_context: off`` stops it
+- the ``cedric_react`` tool, ``llm_request`` middleware that hides it outside Cedric's chats, and
+  hooks for the note about your reactions (#559); ``plugins.entries.cedric.settings.reactions: off``
+  stops all three
 
 No ``config_schema`` in ``plugin.yaml`` on purpose (#169): with one, ``hermes plugins install``
 lists the settings and asks "Edit these now?", and Hermes 0.23.6 shows no description there.
@@ -80,7 +86,7 @@ PLUGIN_ID = "cedric"
 #: What this version can do, for the app to check before it calls (``plugin.cedric.status``).
 FEATURES = ["pairing", "made", "push", "handoffs", "handoff-review", "cards", "usage", "bots", "link-preview",
             "turn-context", "inbox", "inbox-adopt", "mail-draft", "scheduled", "pins",
-            "apple-reminders", "threads", "apple-reminder-lists"]
+            "apple-reminders", "threads", "apple-reminder-lists", "reactions"]
 
 
 def _version() -> str:
@@ -246,6 +252,10 @@ def register(ctx) -> None:
     from . import apple_reminders
 
     apple_reminders.register(ctx, _active_profile_home)
+
+    from . import reactions
+
+    reactions.register(ctx, _active_profile_home, lambda: _setting_on(setting("reactions")))
 
     if hasattr(ctx, "register_rpc"):
         _register_rpc(ctx, store, setting)

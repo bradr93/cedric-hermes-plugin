@@ -61,6 +61,7 @@ for b in scout pip; do hermes -p "$b" plugins install https://github.com/bradr93
 | `apple-reminders` | 0.8.1 | `plugin.cedric.reminders.skip_occurrence {bot, job_id, expected_next_run_at}`: a repeating reminder ticked in Apple Reminders before it's due skips that one run; later runs stay (`reminders.py`, #404) |
 | `threads`  | 0.9.0 | `plugin.cedric.threads.link | list | get {profile?, session_id, thread_session_id?, row_id?, snippet?, boundary_row_id?}`: which Hermes branch is the thread of which message (one per message), with a copy of the message; `list` answers each thread's replies count and last reply time (`threads.py`, #508). 0.9.1: the count is messages only (yours and the bot's answers), not tool rows or the bot's lines before a tool (#508). 0.9.2: each thread carries its newest such message as `last_reply: {role, snippet}` (null before one) for the app's reply peek card |
 | `apple-reminder-lists` | 0.10.0 | Selected Apple lists and queued ticks shared by this Hermes root (`apple_reminders.py`, #405) |
+| `reactions` | 0.12.0 | Bots can react to your messages in the chats Cedric shows, and hear once about the reactions you left (`reactions.py`, below, #559). Event: `plugin.cedric.message.reaction {row_id, reactions, role}` |
 
 **Shared Apple lists** start empty. The iPhone sends `plugin.cedric.reminders.sync` with
 a per-server installation UUID (`phone_id`), `lists` (list_id, title) and open `items` (item_id, list_id, title, editable, optional due_at in
@@ -96,6 +97,7 @@ Settings, all optional (`hermes config set plugins.entries.cedric.settings.<name
 - `handoffs`: `off` stops the plugin adding the `hermes-bots` marker.
 - `handoff_review`: `off` sends handoffs without asking.
 - `turn_context`: `off` stops the hidden note on Cedric's turns (below).
+- `reactions`: `off` stops bots reacting, and the note about your reactions (below).
 
 ## Your inboxes (#340)
 
@@ -211,6 +213,33 @@ then uses Cedric's cards even when another plugin's note asks for its own.
   (so the prompt cache stays stable) until the chat is compacted.
 - **Order:** Hermes joins every plugin's note in the order the plugins loaded, so the note says
   outright that Cedric's cards win inside Cedric.
+
+## Reactions
+
+**Bots react (`cedric_react`).** Hermes's own `react_to_message` is offered only with
+`display.message_reactions` on, which is off by default. This tool fills that gap. It saves through Hermes's own store, like any reaction, and tells the open app
+with `plugin.cedric.message.reaction` (the same fields as Hermes's `message.reaction`).
+
+- **Which chats:** ones that have had a turn from Cedric since the gateway started. The toolset is on for local
+  chats only, `llm_request` middleware takes the tool off the list the model reads anywhere else, and
+  the tool refuses there too. Not in groups (Hermes keeps no reactions in them) or for delegated children.
+- **Hermes's own tool wins.** Where a chat offers `react_to_message`, `cedric_react` is hidden, so a bot
+  has one or the other. Both save the same one reaction per message. The plugin never changes
+  `display.message_reactions`. When you do, new chats get Hermes's tool within 30 seconds; a chat
+  already going keeps the one it has until Hermes restarts.
+- **How often:** the description asks for now and then, never two in a row, never instead of an answer.
+  Hermes treats a turn with no words as failed, so a bot always writes a reply too: a reaction can't
+  be the whole answer.
+
+**The bot hears about yours, once.** The next turn of that chat, from any client, carries a short hidden
+note: which emoji, on which message. Reacting never starts a turn.
+
+- "Once" is Hermes's own `seen` flag, so Hermes and the plugin never both tell it.
+- Taken off before the next turn: nothing is said. Changed after the bot heard: the new one is said once.
+- If that turn fails before it's saved, or you Edit & resend or Retry it, the note goes with the next
+  one, as long as the reaction is still there (`plugin-data/cedric/reactions.db` keeps track). A
+  compaction doesn't repeat it.
+- Reactions from before a New topic aren't said in the new one.
 
 ## Handoff review
 

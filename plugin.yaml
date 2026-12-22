@@ -1,8 +1,8 @@
 name: cedric
-version: 0.11.0
+version: 0.12.0
 manifest_version: 2
 api_version: 1
-description: "Pairs the Cedric iPhone app with this Hermes by QR code, manages paired devices, logs what each bot made for the app's Made tab, registers the app's push tokens with Cedric's push relay, turns on bot-to-bot handoffs, sends messages you scheduled in the app at their time, keeps each chat's pinned messages, links threads to messages, and lets bots read and tick reminders in the Apple lists you share."
+description: "Pairs the Cedric iPhone app with this Hermes by QR code, manages paired devices, logs what each bot made for the app's Made tab, registers the app's push tokens with Cedric's push relay, turns on bot-to-bot handoffs, sends messages you scheduled in the app at their time, keeps each chat's pinned messages, links threads to messages, lets bots react to your messages and hear about your reactions, and lets bots read and tick reminders in the Apple lists you share."
 author: Brad Richards
 license: MIT
 homepage: https://github.com/bradr93/cedric-hermes-plugin
@@ -21,3 +21,6 @@ provides_hooks: [pre_tool_call, post_tool_call, transform_terminal_output, pre_l
 # Turns sent from the Cedric app (#311) get a short hidden note: reply for a phone, and which
 # cards Cedric draws. To stop it:
 #   hermes config set plugins.entries.cedric.settings.turn_context off
+# Bots can react to your messages in Cedric's chats, and hear once about your reactions (#559).
+# To stop both:
+#   hermes config set plugins.entries.cedric.settings.reactions off

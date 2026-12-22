@@ -229,7 +229,7 @@ def test_rpc_lists_and_removes_devices(gateway):
         "version": VERSION, "devices": 1, "address": "", "address_source": "",
         "features": ["pairing", "made", "push", "handoffs", "handoff-review", "cards", "usage", "bots", "link-preview",
                      "turn-context", "inbox", "inbox-adopt", "mail-draft", "scheduled", "pins", "apple-reminders",
-                     "threads", "apple-reminder-lists"],
+                     "threads", "apple-reminder-lists", "reactions"],
         "handoffs": True, "handoff_review": True, "turn_context": True}
     assert methods["plugin.cedric.devices.revoke"]({"device_id": tokens["user_id"]}, session_id=None) == {"revoked": True}
     assert ticket(gateway, tokens["access_token"]).status_code == 401
