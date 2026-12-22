@@ -1,5 +1,5 @@
 name: cedric
-version: 0.10.0
+version: 0.11.0
 manifest_version: 2
 api_version: 1
 description: "Pairs the Cedric iPhone app with this Hermes by QR code, manages paired devices, logs what each bot made for the app's Made tab, registers the app's push tokens with Cedric's push relay, turns on bot-to-bot handoffs, sends messages you scheduled in the app at their time, keeps each chat's pinned messages, links threads to messages, and lets bots read and tick reminders in the Apple lists you share."
@@ -7,7 +7,7 @@ author: Brad Richards
 license: MIT
 homepage: https://github.com/bradr93/cedric-hermes-plugin
 tags: [mobile, ios, pairing, push]
-provides_hooks: [pre_tool_call, post_tool_call, pre_llm_call, post_llm_call]
+provides_hooks: [pre_tool_call, post_tool_call, transform_terminal_output, pre_llm_call, post_llm_call]
 # No config_schema on purpose (#169): Hermes would list it at install and ask "Edit these now?".
 # The iPhone's address fills itself; see address.py. To set it by hand:
 #   hermes config set plugins.entries.cedric.settings.address http://hermes-vm.tail1234.ts.net:9119

@@ -55,7 +55,7 @@ for b in scout pip; do hermes -p "$b" plugins install https://github.com/bradr93
 | `link-preview` | 0.5.1 | `plugin.cedric.link.preview {url}`: a link's title, description and picture, fetched here (`link_preview.py`) |
 | `turn-context` | 0.5.2 | A short hidden note on each turn sent from Cedric: reply for a phone, use Cedric's cards (`turn_context.py`, below). 0.5.5: send an email card's draft only after the Send tap (#334); the note lists `choice` cards (#248). 0.5.6: and `place` cards (#302). 0.5.7: reads the turn's client through the plugin's own `ctx` (#364) |
 | `inbox`    | 0.6.0 | `plugin.cedric.mail.*`: let bots work in your own inboxes through Hermes's `himalaya` skill, sends held for your Send tap (`mail.py`, below) |
-| `inbox-adopt` | 0.6.1 | `plugin.cedric.mail.adopt`: use inboxes already set up in himalaya by hand (listed as `found` by `mail.status`); bots without Hermes's himalaya skill get it when chosen (#458). 0.6.2: the user's own himalaya 1.2 is used before Cedric's copy, which is installed only when there's none. 0.6.3: `himalaya … --help`/`--version`/`help` never spends the Send tap's one-turn grant |
+| `inbox-adopt` | 0.6.1 | `plugin.cedric.mail.adopt`: use inboxes already set up in himalaya by hand (listed as `found` by `mail.status`); bots without Hermes's himalaya skill get it when chosen (#458). 0.6.2: the user's own himalaya 1.2 is used before Cedric's copy, which is installed only when there's none. 0.6.3: `himalaya … --help`/`--version`/`help` never spends the Send tap's one-turn grant. 0.11.0: a receipt on Cedric's own copy, so a plugin update can upgrade it; plain reasons for keychain and sign-in inboxes; a send cut off by a broken connection says it may already have been sent (#464) |
 | `mail-draft` | 0.6.4 | `mail.draft.check` checks the connected IMAP account and bot. `mail.draft` exports the parent, appends one MIME reply to Drafts and marks it as a draft. No SMTP or Send grant. |
 | `pins`     | 0.8.0 | `plugin.cedric.pins.list | add | remove {profile?, session_id, row_id?, snippet?}`: each chat's pinned messages, kept in the bot's `pins.db`; the bot is told about them on every turn of that chat when they change (`pins.py`, below) |
 | `apple-reminders` | 0.8.1 | `plugin.cedric.reminders.skip_occurrence {bot, job_id, expected_next_run_at}`: a repeating reminder ticked in Apple Reminders before it's due skips that one run; later runs stay (`reminders.py`, #404) |
@@ -111,8 +111,8 @@ plugin.cedric.mail.remove      {address}: for an adopted inbox, Cedric only forg
 plugin.cedric.mail.adopt       {address, name?, bots}: use an account already in config.toml (#458)
 ```
 
-- **himalaya 1.2.0** goes to `~/.local/bin` (on the Terminal tool's PATH), from its GitHub
-  release, checked against a pinned sha256. Not the latest: Hermes's skill is written for 1.2,
+- **himalaya 1.2.0** goes to `~/.local/bin` (on the Terminal tool's PATH), from the release
+  pinned in `mail.py`, checked against its sha256. Not the latest: Hermes's skill is written for 1.2,
   and himalaya 2 and 3 changed the commands and refuse 1.2's config.
 - **Their himalaya first (0.6.2).** Hermes appends `~/.local/bin` after the gateway's PATH, so a
   himalaya the user installed is the one the bots run, and Cedric uses that same one for tests
@@ -120,6 +120,28 @@ plugin.cedric.mail.adopt       {address, name?, bots}: use an account already in
   `"cedric"`) and its `path`. Cedric installs its copy only when there's no himalaya at all. A
   himalaya that isn't 1.2 is `other_version` (with `other: {path, version}`): `mail.add` and
   `mail.adopt` refuse with that code and install nothing beside it.
+- **Cedric's own build (#464).** Built from the same upstream tag, with two features the official
+  download leaves out: `keyring` (passwords in the computer's keychain) and `oauth2` (Google or
+  Microsoft sign-in). It's a modified himalaya, with two patches to email-lib, the mail library inside
+  it: sending renews an expired sign-in, and an email is never sent again by itself when the
+  connection breaks (upstream's own fix, not released yet). Each archive holds both patches, `MODIFIED.md` and the MIT
+  licences, and `himalaya --version` names the release and the patches on its `git:` line. `HIMALAYA_RELEASE_TAG` in `mail.py` names its release in this
+  repo; while that's empty, the official 1.2.0 archives are used. A daily GitHub Action proposes
+  the next one. Cedric's copy has a receipt beside it (`~/.local/bin/.cedric-himalaya.json`), and a
+  plugin update that changes the pins upgrades it in place when Hermes restarts. A himalaya with no
+  receipt, or changed since, counts as yours and is never replaced.
+- **Keychains.** A Linux server needs a Secret Service (GNOME Keyring, KWallet) on its session bus.
+  Without one, a keychain inbox comes back `readable: false` with a `reason`, `mail.adopt` answers
+  `keyring_unavailable`, and the other inboxes keep working. On a Mac, a password another program
+  saved opens a dialog on the Mac's own screen the first time: choose Always Allow. macOS can ask
+  again after himalaya itself is updated.
+- **Google and Microsoft sign-ins** renew by themselves for reading and, in Cedric's build, for
+  sending, with the new tokens kept in the keychain. The official himalaya 1.2.0, or one you built
+  yourself, never renews the separate token it sends with, so sending fails once that expires (about
+  an hour) until you sign in again. When a sign-in can't be renewed, the bot is told so in plain
+  words, above himalaya's error. Tokens kept in `config.toml` or behind a command can't be saved
+  back: they renew on every use, which stops working if your provider changes the refresh token each
+  time (Microsoft does).
 - **The app password is a Hermes secret**: `CEDRIC_MAIL_<ADDRESS>_PASSWORD` in the root `.env`.
   `~/.config/himalaya/config.toml` holds only `backend.auth.cmd`, which runs `mail_secret.py`
   to read it at sign-in. Cedric writes only its own blocks (between `# >>> cedric mail` lines)
@@ -137,7 +159,7 @@ plugin.cedric.mail.adopt       {address, name?, bots}: use an account already in
   checked: Cedric doesn't hold that password). Remove only forgets it. `mail.add` for an address
   set up by hand answers `{code: "exists_by_hand", address, name}` before anything is installed or
   saved, so the app can offer to adopt it; a config.toml that isn't TOML is `config_invalid`.
-- **Keyring and OAuth accounts.** himalaya 1.2.0's release archives are built without `keyring`
+- **When this himalaya can't read them.** The official 1.2.0 archives are built without `keyring`
   and `oauth2` (`himalaya --version`), and one such account stops it reading the whole file. A
   himalaya of the user's own built with them reads those accounts (features come from the one in
   use). Each

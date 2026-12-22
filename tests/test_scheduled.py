@@ -5,6 +5,7 @@ contract) and the app's E2E flow (``SendLaterE2ETests``) on both pinned versions
 from __future__ import annotations
 
 import threading
+import time
 
 import pytest
 
@@ -284,3 +285,19 @@ def test_a_pointer_must_name_a_private_hermes_socket(tmp_path):
     pointer.write_text("/etc/passwd\n")
     pointer.chmod(0o600)
     assert scheduled._control_socket(home) is None
+
+
+def test_the_copy_that_leads_runs_its_startup_work_once(tmp_path):
+    ran = threading.Event()
+    runs = []
+    first = scheduled.Scheduler(tmp_path, on_lead=lambda: (runs.append("first"), ran.set()))
+    second = scheduled.Scheduler(tmp_path, on_lead=lambda: runs.append("second"))
+    first.start()
+    assert ran.wait(5)
+    second.start()
+    first.wake()
+    second.wake()
+    time.sleep(0.2)
+    second.stop()
+    first.stop()
+    assert runs == ["first"]

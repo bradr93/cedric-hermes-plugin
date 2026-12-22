@@ -27,7 +27,14 @@ Decisions, each checked in ``docs/research/inbox-himalaya.md``:
   the user installed comes first for the bots, and Cedric uses that same one for tests and feature
   checks (a build with ``+keyring`` or ``+oauth2`` reads those accounts). Cedric installs its copy
   only when there's no himalaya at all; a different version is reported (``other_version``), never
-  installed over or beside.
+  installed over or beside. Its own copy carries a receipt (``.cedric-himalaya.json``) and is
+  upgraded in place when a plugin update changes the pins; one without a receipt is the user's.
+- **Keychain and sign-in accounts (#464).** Cedric's own build of the same upstream tag has
+  ``keyring`` and ``oauth2`` on, and two patches to its mail library: sending renews an expired
+  sign-in as reading does, and never sends an email again by itself when the connection breaks
+  (``Tools/himalaya/``, built by ``.github/workflows/himalaya.yml``). On
+  Linux a keychain needs a Secret Service on D-Bus; without one those inboxes say so and offer a
+  saved password.
 - **The password is a Hermes secret**, in the root home's ``.env`` as
   ``CEDRIC_MAIL_<ADDRESS>_PASSWORD``, written by Hermes's own ``save_env_value``. The toml only
   names a command that reads it back when himalaya signs in (``backend.auth.cmd`` running
@@ -85,8 +92,12 @@ PLUGIN_ID = "cedric"
 SKILL = "himalaya"
 
 HIMALAYA_VERSION = "1.2.0"
-#: The release archives (``github.com/pimalaya/himalaya/releases/tag/v1.2.0``) and their sha256,
-#: from the release's own digests.
+#: #464: the release of Cedric's own build (``himalaya-v1.2.0-cedric.1`` in
+#: bradr93/cedric-hermes-plugin: the same upstream tag with ``keyring`` and ``oauth2`` on, modified
+#: by two patches that each archive carries). Its ``himalaya --version`` still says 1.2.0, and its
+#: ``git:`` line names the release and the patches. Empty while the archives below are upstream's. ``Tools/himalaya-release.py`` writes these pins.
+HIMALAYA_RELEASE_TAG = ""
+#: The release archives and their sha256.
 HIMALAYA_ASSETS = {
     ("linux", "x86_64"): ("himalaya.x86_64-linux.tgz",
                           "e04e6382e3e664ef34b01afa1a2216113194a2975d2859727647b22d9b36d4e4"),
@@ -424,6 +435,20 @@ def _auth_kind(auth) -> str:
     return "unknown"
 
 
+def _uses_keyring(auth) -> bool:
+    """Whether signing in reads the keychain. himalaya looks there for any secret left out, except
+    an OAuth client secret, which is optional. Tokens given as ``cmd`` or ``raw`` work headless."""
+    kind = _auth_kind(auth)
+    if kind != "oauth2":
+        return kind == "keyring" or (kind == "unknown" and isinstance(auth, dict))
+
+    def here(secret) -> bool:
+        return isinstance(secret, dict) and bool({"cmd", "command", "raw"} & set(secret))
+
+    return (not here(auth.get("access-token")) or not here(auth.get("refresh-token"))
+            or ("client-secret" in auth and not here(auth["client-secret"])))
+
+
 def _hand_made_rows(accounts: dict) -> list[dict]:
     """``[accounts.<name>]`` tables as rows the app may see: address, name, backends, how the
     password is found. Dotted keys and nested tables parse the same (``tomllib``)."""
@@ -443,6 +468,8 @@ def _hand_made_rows(accounts: dict) -> list[dict]:
                "auth": _auth_kind(backend.get("auth")) if backend.get("type") == "imap" else "none",
                "send_auth": _auth_kind(send_backend.get("auth")) if send_backend.get("type") == "smtp" else "none",
                "default": bool(table.get("default"))}
+        if any(_uses_keyring(b.get("auth")) for b in (backend, send_backend)):
+            row["uses_keyring"] = True
         if isinstance(table.get("display-name"), str):
             row["display_name"] = table["display-name"]
         if backend.get("type") == "imap":
@@ -573,11 +600,20 @@ def bots_himalaya(paths: Paths) -> Optional[Path]:
     return Path(found) if found else None
 
 
-def _is_cedrics(paths: Paths, binary: Path) -> bool:
+def _receipt(paths: Paths, binary: Path) -> Optional[str]:
+    """The sha256 of the archive Cedric installed ``binary`` from, or ``None`` when it isn't provably
+    Cedric's: a himalaya in ``~/.local/bin`` can be the user's own, so its place proves nothing.
+    Only an unchanged file with Cedric's receipt beside it is ever upgraded."""
+    if binary != paths.binary or binary.is_symlink():
+        return None
     try:
-        return binary.resolve() == paths.binary.resolve()
-    except OSError:
-        return False
+        receipt = json.loads((paths.bin_dir / ".cedric-himalaya.json").read_text())
+        if (isinstance(receipt, dict) and receipt.get("inode") == binary.stat().st_ino
+                and receipt.get("sha256") == hashlib.sha256(binary.read_bytes()).hexdigest()):
+            return receipt.get("asset")
+    except (OSError, ValueError):
+        pass
+    return None
 
 
 def himalaya_state(paths: Paths) -> dict:
@@ -591,23 +627,39 @@ def himalaya_state(paths: Paths) -> dict:
     ``unsupported`` (none here and no 1.2 build for this machine). ``path`` is the one in use, or
     where Cedric would put it."""
     chosen = bots_himalaya(paths)
-    result = {"wanted": HIMALAYA_VERSION, "version": None, "path": str(paths.binary)}
+    result = {"wanted": HIMALAYA_VERSION, "version": None, "path": str(paths.binary),
+              "release_tag": HIMALAYA_RELEASE_TAG}
     if chosen is None:
         result["state"] = "unsupported" if _machine() is None else "missing"
         return result
     version = _version_of(chosen)
     if version and version.startswith("1.2."):
         result.update(state="ok", version=version, path=str(chosen),
-                      source="cedric" if _is_cedrics(paths, chosen) else "theirs")
+                      source="cedric" if _receipt(paths, chosen) else "theirs")
         return result
     result.update(state="other_version", other={"path": str(chosen), "version": version or "unknown"})
     return result
 
 
-#: What the 1.2.0 release archives are built with (``himalaya --version``: ``+pgp-commands +wizard
-#: +maildir +smtp +sendmail +imap``). No ``keyring`` and no ``oauth2``: a config with one account
-#: that uses either can't be read at all by that build ("missing `keyring` cargo feature").
-RELEASE_FEATURES = frozenset({"pgp-commands", "wizard", "maildir", "smtp", "sendmail", "imap"})
+#: What the pinned archives are built with (``himalaya --version``). Upstream's have no ``keyring``
+#: and no ``oauth2``: a config with one account that uses either can't be read at all by that build
+#: ("missing `keyring` cargo feature"). Cedric's own build has both.
+RELEASE_FEATURES = frozenset({"pgp-commands", "wizard", "maildir", "smtp", "sendmail", "imap"}
+                             | ({"keyring", "oauth2"} if HIMALAYA_RELEASE_TAG else set()))
+
+
+def _install_features(paths: Paths, state: dict) -> frozenset:
+    """The features the bots will have once an add or adopt has installed or upgraded himalaya."""
+    if _outdated(paths, state):
+        return RELEASE_FEATURES
+    return binary_features(usable_binary(paths))
+
+
+def _outdated(paths: Paths, state: dict) -> bool:
+    """Cedric's own copy, from another archive than the one pinned now."""
+    machine = _machine()
+    return (state.get("source") == "cedric" and machine is not None
+            and _receipt(paths, paths.binary) != HIMALAYA_ASSETS[machine][1])
 
 
 def binary_features(binary: Optional[Path]) -> frozenset:
@@ -618,8 +670,8 @@ def binary_features(binary: Optional[Path]) -> frozenset:
     try:
         out = subprocess.run([str(binary), "--version"], capture_output=True, text=True, timeout=15).stdout
     except (OSError, subprocess.SubprocessError):
-        return RELEASE_FEATURES
-    return frozenset(re.findall(r"\+([a-z0-9-]+)", out.splitlines()[0] if out else "")) or RELEASE_FEATURES
+        return frozenset()
+    return frozenset(re.findall(r"\+([a-z0-9-]+)", out.splitlines()[0] if out else ""))
 
 
 def needs(row: dict) -> list[str]:
@@ -652,12 +704,9 @@ def _other_version_error(state: dict) -> MailError:
 
 
 def install_himalaya(paths: Paths) -> dict:
-    """Puts himalaya 1.2.0 in ``~/.local/bin``, only when the server has no himalaya at all: the
-    release archive for this machine, checked against its sha256, only the ``himalaya`` file taken
-    out of it. A 1.2 already here (theirs or Cedric's) is used as it is; a different version is
-    refused (``other_version``), never installed over or beside."""
+    """Install only if absent, or refresh our own verified copy in place."""
     state = himalaya_state(paths)
-    if state["state"] == "ok":
+    if state.get("source") == "theirs":
         return state
     if state["state"] == "other_version":
         raise _other_version_error(state)
@@ -665,6 +714,11 @@ def install_himalaya(paths: Paths) -> dict:
     if machine is None:
         raise MailError(f"himalaya {HIMALAYA_VERSION} has no build for {platform.system()} {platform.machine()}")
     asset, digest = HIMALAYA_ASSETS[machine]
+    previous = _receipt(paths, paths.binary)
+    if previous == digest:
+        return state
+    if os.path.lexists(paths.binary) and not previous:
+        raise MailError("There’s already a file where himalaya would go. Cedric left it alone")
     data = _archive(asset)
     if hashlib.sha256(data).hexdigest() != digest:
         raise MailError("The himalaya download didn't match its checksum, so it wasn't installed")
@@ -679,12 +733,49 @@ def install_himalaya(paths: Paths) -> dict:
         with os.fdopen(fd, "wb") as f:
             f.write(binary)
             os.fchmod(f.fileno(), 0o755)
-        os.replace(tmp, paths.binary)
+        # A download can take minutes. Check again before touching the destination.
+        if bots_himalaya(paths) not in (None, paths.binary) or _receipt(paths, paths.binary) != previous:
+            raise MailError("The himalaya installation changed during download. Try again")
+        if previous:
+            os.replace(tmp, paths.binary)
+        else:
+            try:
+                os.link(tmp, paths.binary)  # fails, atomically, if another installer got there first
+                Path(tmp).unlink()
+            except FileExistsError:
+                raise MailError("The himalaya installation changed during download. Try again") from None
+            except OSError:  # no hard links on this disk
+                os.replace(tmp, paths.binary)
+        receipt = {"asset": digest, "inode": paths.binary.stat().st_ino,
+                   "sha256": hashlib.sha256(binary).hexdigest()}
+        _atomic_write(paths.bin_dir / ".cedric-himalaya.json", json.dumps(receipt), mode=0o600)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
     logger.info("cedric: installed himalaya %s in %s", HIMALAYA_VERSION, paths.bin_dir)
     return himalaya_state(paths)
+
+
+def ready_himalaya(paths: Paths, need: set) -> None:
+    """Installs himalaya, or upgrades Cedric's own copy. When the upgrade fails (offline, say) and
+    the copy already here can do what's needed, it goes on with that one."""
+    try:
+        install_himalaya(paths)
+    except MailError:
+        if himalaya_state(paths).get("source") != "cedric" or not need <= binary_features(usable_binary(paths)):
+            raise
+
+
+def refresh_himalaya(paths: Paths) -> None:
+    """#464: once per gateway start. After a plugin update with new pins, brings Cedric's own copy up
+    to them. Never installs a first copy, and never touches the user's. A failure waits for the next
+    start (or the next inbox added)."""
+    try:
+        if _outdated(paths, himalaya_state(paths)):
+            with _lock:
+                install_himalaya(paths)
+    except Exception as e:
+        logger.warning("cedric: himalaya wasn't updated: %s", e)
 
 
 def _archive(asset: str) -> bytes:
@@ -723,6 +814,42 @@ def himalaya_reason(stderr: str) -> str:
     return lines[-1] if lines else "himalaya stopped without saying why"
 
 
+KEYRING_EMPTY = ("This inbox's password or sign-in isn't in the keychain on this server. Set it up again in "
+                 "himalaya there, or switch the inbox to a saved app password, then try again")
+KEYRING_HELP = ("This server has no unlocked keychain. Unlock it or switch this inbox to a saved "
+                "app password on the server, then try again")
+
+
+KEYCHAIN_ASKS = ("himalaya didn't get this inbox's password. The Mac may be asking on its own screen to let "
+                 "himalaya use the keychain: choose Always Allow there, then try again")
+
+
+def keyring_available() -> bool:
+    """Whether himalaya can reach a keychain here. On Linux that's a Secret Service on the session
+    D-Bus, which a headless server usually lacks. A locked keychain only shows when it's read
+    (``plain_reason``)."""
+    if platform.system() != "Linux":
+        return True
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+    env = dict(os.environ)
+    if not env.get("DBUS_SESSION_BUS_ADDRESS"):
+        if not (runtime / "bus").exists():
+            return False
+        env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={runtime}/bus"  # where himalaya looks too
+    # Peer.Ping also lets D-Bus start an installed service on demand.
+    for command in (["busctl", "--user", "call", "org.freedesktop.secrets", "/org/freedesktop/secrets",
+                     "org.freedesktop.DBus.Peer", "Ping"],
+                    ["dbus-send", "--session", "--print-reply", "--dest=org.freedesktop.secrets",
+                     "/org/freedesktop/secrets", "org.freedesktop.DBus.Peer.Ping"]):
+        try:
+            return subprocess.run(command, capture_output=True, timeout=5, env=env).returncode == 0
+        except FileNotFoundError:
+            continue
+        except (OSError, subprocess.SubprocessError):
+            return False
+    return True  # no probe installed: let himalaya try
+
+
 def plain_reason(raw: str, account: Account, step: str) -> str:
     """Hermes's (here: the mail server's) reason, led by a plain sentence the person can act on."""
     low = raw.lower()
@@ -731,6 +858,15 @@ def plain_reason(raw: str, account: Account, step: str) -> str:
         what = {"keyring": "keyring passwords", "oauth2": "OAuth sign-ins"}.get(feature.group(1), feature.group(1))
         return (f"himalaya on this server can't read config.toml: an account in it uses {what}, and this "
                 f"himalaya wasn't built with them. The server said: {raw}")
+    if "refresh access token" in low:
+        return ("Its Google or Microsoft sign-in couldn't be renewed. Sign in to this inbox again in himalaya on "
+                f"the server. The server said: {raw}")
+    if "no matching entry found" in low:
+        return KEYRING_EMPTY
+    if any(term in low for term in ("no secret service", "org.freedesktop.secrets", "object locked",
+                                    "prompt dismissed", "secret from keyring", "secret to keyring",
+                                    "user interaction is not allowed")):
+        return KEYRING_HELP
     host = (account.smtp_host if step == "smtp" else account.imap_host) or "the mail server"
     if any(w in low for w in ("authenticationfailed", "invalid credentials", "authentication failed",
                               "username and password not accepted", "535", "login failed", "no response")):
@@ -743,6 +879,35 @@ def plain_reason(raw: str, account: Account, step: str) -> str:
     else:
         lead = "The test didn't finish"
     return f"{lead}. The server said: {raw}"
+
+
+RENEW_FAILED = ("Cedric: this inbox's Google or Microsoft sign-in couldn't be renewed.{sent} Don't run it again on your "
+                "own. Tell the person; if it keeps happening, they need to sign in to this inbox again in himalaya "
+                "on the server.")
+#: "may already have been sent" is what the app looks for in the bot's reply (``EmailSends``), so the
+#: card says "Might have sent" and not "Sent".
+SEND_UNSURE = ("Cedric: the connection to the mail server broke while this email was being sent, so it may already "
+               "have been sent. Don't send it again on your own. Tell the person \"It may already have been sent\", "
+               "and that a copy in their Sent folder means it went, but no copy doesn't prove it didn't. They "
+               "decide whether to send it again.")
+
+
+def explain_output(command: str, output: str) -> Optional[str]:
+    """``transform_terminal_output`` (#464): when a bot's himalaya call ends because a sign-in couldn't be
+    renewed, or the connection broke during a send, puts that in plain words above himalaya's own
+    error. ``None`` leaves the output alone."""
+    if "himalaya" not in (command or "") or not isinstance(output, str) or not himalaya_calls(command):
+        return None
+    chain = re.findall(r"^\s*\d+:\s*(.+)$", _ANSI.sub("", output), flags=re.M)
+    # A server that answers with a refusal ("Unexpected reply") didn't take it, so that isn't here.
+    if re.search(r"^cannot send message(: request timed out$|\n(I/O error|Connection timeout|Unparseable SMTP reply))",
+                 "\n".join(chain), flags=re.M):
+        return SEND_UNSURE + "\n\n" + output
+    if not any(re.match(r"cannot refresh (oauth2? )?access token", line) for line in chain):
+        return None
+    # himalaya signs in to send before it sends, and this exact line is only that step's.
+    sent = " Nothing was sent." if chain[-1].strip() == "cannot refresh access token" else ""
+    return RENEW_FAILED.format(sent=sent) + "\n\n" + output
 
 
 def _redact(text: str, password: str) -> str:
@@ -837,11 +1002,14 @@ def draft(paths: Paths, params: dict, *, check=False) -> dict:
 
 
 def test_account(paths: Paths, account: Account, password: Optional[str], *, config: Optional[Path] = None,
-                 binary: Optional[Path] = None) -> dict:
+                 binary: Optional[Path] = None, keychain: bool = False) -> dict:
     """List the folders, fetch one envelope, then sign in to SMTP (no mail is sent).
     ``{ok, folders, envelope?, reason?, step?}``; the password never appears in it. With no
     password (an adopted account: its own config signs in) the SMTP sign-in is skipped and the
     result says ``smtp: "not_checked"``."""
+    # On a Mac, a password another program put in the keychain opens a dialog on the Mac's own screen.
+    silent = (KEYCHAIN_ASKS if keychain and platform.system() == "Darwin" else
+              f"Couldn't reach {account.imap_host or 'the mail server'}. It didn't answer in {TEST_TIMEOUT} seconds")
     owned = config is None
     if owned:
         fd, name = tempfile.mkstemp(prefix=".cedric-mail-test.", suffix=".toml", dir=paths.root)
@@ -854,8 +1022,7 @@ def test_account(paths: Paths, account: Account, password: Optional[str], *, con
             folders = run_himalaya(paths, config, "folder", "list", "--account", account.toml_name, "--output", "json",
                                    binary=binary)
         except subprocess.TimeoutExpired:
-            return {"ok": False, "step": "imap",
-                    "reason": f"Couldn't reach {account.imap_host or 'the mail server'}. It didn't answer in {TEST_TIMEOUT} seconds"}
+            return {"ok": False, "step": "imap", "reason": silent}
         if folders.returncode != 0:
             raw = _redact(himalaya_reason(folders.stderr), password)
             return {"ok": False, "step": "imap", "reason": plain_reason(raw, account, "imap")}
@@ -870,8 +1037,7 @@ def test_account(paths: Paths, account: Account, password: Optional[str], *, con
             envelopes = run_himalaya(paths, config, "envelope", "list", "--account", account.toml_name,
                                      "--page-size", "1", "--output", "json", binary=binary)
         except subprocess.TimeoutExpired:
-            return {"ok": False, "step": "imap",
-                    "reason": f"Couldn't reach {account.imap_host or 'the mail server'}. It didn't answer in {TEST_TIMEOUT} seconds"}
+            return {"ok": False, "step": "imap", "reason": silent}
         if envelopes.returncode != 0:
             raw = _redact(himalaya_reason(envelopes.stderr), password)
             return {"ok": False, "step": "imap", "reason": plain_reason(raw, account, "imap"), "folders": len(names)}
@@ -1085,8 +1251,10 @@ def status(paths: Paths) -> dict:
         error = None
     except MailError as e:
         rows, error = [], str(e)
-    features = binary_features(usable_binary(paths))
+    features = _install_features(paths, out["himalaya"])
     out["himalaya"]["features"] = sorted(features)
+    if any(r.get("uses_keyring") for r in rows) and "keyring" in features:
+        out["himalaya"]["keyring_available"] = keyring_available()
     for r in rows:
         r["needs"] = needs(r)
         r["readable"] = set(r["needs"]) <= features
@@ -1094,6 +1262,10 @@ def status(paths: Paths) -> dict:
     if unreadable:
         # One such account stops this himalaya reading the whole file, every account in it.
         out["unreadable"] = unreadable
+    if out["himalaya"].get("keyring_available") is False:
+        for r in rows:
+            if r.get("uses_keyring") and r["readable"]:
+                r.update(readable=False, reason=KEYRING_HELP)
     by_name = {r["name"]: r for r in rows}
     public = []
     for a in accounts:
@@ -1131,14 +1303,14 @@ def add(paths: Paths, params: dict) -> dict:
             raise _other_version_error(state)
         # One keyring or OAuth account stops a himalaya built without them reading the whole file,
         # so a new block there would test fine (a throwaway config) and then read nothing for the bots.
-        features = binary_features(usable_binary(paths))
+        features = _install_features(paths, state)
         blocking = [r for r in rows if not set(needs(r)) <= features]
         if blocking:
             names = ", ".join(r["address"] for r in blocking)
             raise MailError(f"himalaya on this server can't read config.toml: {names} uses a keyring or OAuth "
                             "password, which it wasn't built with. Give it a password command instead, then add "
                             "this inbox", code="config_unreadable", unreadable=[r["name"] for r in blocking])
-        install_himalaya(paths)
+        ready_himalaya(paths, {n for r in rows for n in needs(r)})
         save_secret(paths, account.secret_key, password)
         try:
             result = test_account(paths, account, password)
@@ -1185,7 +1357,8 @@ def _test_adopted(paths: Paths, account: Account) -> dict:
         rows = hand_made(paths)
     except MailError as e:
         return failed("config", str(e))
-    if not any(r["name"] == account.toml_name for r in rows):
+    row = next((r for r in rows if r["name"] == account.toml_name), None)
+    if row is None:
         return failed("config", f"{account.address} isn't in {paths.config} any more. "
                                 "Stop using it with Cedric, or set it up there again")
     binary = usable_binary(paths)
@@ -1194,7 +1367,8 @@ def _test_adopted(paths: Paths, account: Account) -> dict:
         if state["state"] == "other_version":
             return failed("himalaya", str(_other_version_error(state)))
         return failed("himalaya", f"himalaya {HIMALAYA_VERSION} isn't on this server. Add an inbox to install it")
-    result = test_account(paths, account, None, config=paths.config, binary=binary)
+    result = test_account(paths, account, None, config=paths.config, binary=binary,
+                          keychain=bool(row.get("uses_keyring")))
     return {"ok": result["ok"], "test": result}
 
 
@@ -1216,15 +1390,16 @@ def adopt(paths: Paths, params: dict) -> dict:
         state = himalaya_state(paths)
         if state["state"] == "other_version":
             raise _other_version_error(state)
-        missing = set(needs(match)) - binary_features(usable_binary(paths))
+        missing = set(needs(match)) - _install_features(paths, state)
         if missing:
             what = " and ".join({"keyring": "a keyring password", "oauth2": "an OAuth sign-in"}.get(m, m)
                                 for m in sorted(missing))
-            raise MailError(f"{match['address']} uses {what}, and the himalaya here wasn't built with it "
+            raise MailError(f"{match['address']} uses {what}, and the himalaya on this server "
                             "can't read those. Give it a password command instead, then try again",
                             code="unsupported_auth", needs=sorted(missing))
-        if state["state"] != "ok":
-            install_himalaya(paths)
+        if match.get("uses_keyring") and not keyring_available():
+            raise MailError(KEYRING_HELP, code="keyring_unavailable")
+        ready_himalaya(paths, set(needs(match)))
         host = str(match.get("imap_host") or "")
         provider = next((key for key, preset in PRESETS.items() if preset["imap_host"] == host), "other")
         account = Account(address=match["address"], provider=provider, imap_host=host,

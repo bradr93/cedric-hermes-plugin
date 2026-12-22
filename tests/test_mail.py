@@ -384,7 +384,7 @@ def test_add_test_choose_and_remove_an_inbox(root, methods, server, caplog, tmp_
     assert json.loads(listed.stdout)[0]["subject"] == "Your parcel is on its way"
 
     status = methods("status")
-    assert status["himalaya"]["state"] == "ok" and status["himalaya"]["version"] == "1.2.0"
+    assert status["himalaya"]["state"] == "ok" and status["himalaya"]["version"] == mail.HIMALAYA_VERSION
     assert [a["address"] for a in status["accounts"]] == [ADDRESS]
     assert methods("test", {"address": ADDRESS})["test"]["ok"] is True
 
@@ -707,9 +707,19 @@ def test_a_bot_without_the_skill_gets_it_and_one_that_can_t_is_named(root, ledge
 
 @needs_hermes
 @needs_archive
-def test_a_keyring_or_oauth_account_is_named_because_the_release_himalaya_can_t_read_it(root, methods, server, tmp_path):
+def test_a_keyring_or_oauth_account_is_named_because_the_release_himalaya_can_t_read_it(
+        root, methods, server, tmp_path, monkeypatch):
     """The 1.2.0 release has no ``keyring`` or ``oauth2`` feature: such an account can't be adopted,
     and while it's in the file himalaya can't read any account there, so a test says why."""
+    # After the pin switches, exercise an existing minimal build on PATH instead.
+    if mail.HIMALAYA_RELEASE_TAG:
+        binary = _their_bin(tmp_path, monkeypatch) / "himalaya"
+        binary.write_text("""#!/bin/sh
+if [ "$1" = --version ]; then echo 'himalaya v1.2.0 +imap +smtp'; exit 0; fi
+echo 'missing `keyring` cargo feature' >&2
+exit 1
+""")
+        binary.chmod(0o755)
     store, imap, smtp = server
     paths = mail.Paths(root=root, home=tmp_path / "u")
     paths.config.parent.mkdir(parents=True)
@@ -726,7 +736,7 @@ def test_a_keyring_or_oauth_account_is_named_because_the_release_himalaya_can_t_
     # Adding another inbox into that file is refused before anything is installed or saved.
     other = methods("add", _add_params(imap, smtp, address="other@e2e.test"))
     assert other["code"] == "config_unreadable" and other["unreadable"] == ["keys", "oauth"]
-    assert methods("status")["himalaya"]["state"] == "missing"
+    assert not paths.binary.exists()
     adopted = methods("adopt", {"address": ADDRESS, "bots": ["default"]})
     assert adopted["ok"] is True
     tested = methods("test", {"address": ADDRESS})
@@ -772,7 +782,7 @@ def test_their_own_1_2_is_used_and_nothing_is_installed(root, methods, server, t
 
     state = methods("status")["himalaya"]
     assert state["state"] == "ok" and state["source"] == "theirs" and state["path"] == str(theirs)
-    assert state["version"] == "1.2.0"
+    assert state["version"] == mail.HIMALAYA_VERSION
     added = methods("add", _add_params(imap, smtp))
     assert added["ok"] is True, added
     assert not paths.binary.exists()  # no second copy in ~/.local/bin
@@ -819,6 +829,11 @@ def test_their_1_2_with_keyring_reads_a_keyring_account(root, methods, tmp_path,
     theirs = _their_bin(tmp_path, monkeypatch) / "himalaya"
     theirs.write_text(_KEYRING_HIMALAYA.format(log=log))
     theirs.chmod(0o755)
+    # On Linux: a session bus whose Secret Service answers.
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+    busctl = theirs.with_name("busctl")
+    busctl.write_text("#!/bin/sh\nexit 0\n")
+    busctl.chmod(0o755)
 
     status = methods("status")
     assert status["himalaya"]["source"] == "theirs"
@@ -888,3 +903,138 @@ def test_threaded_draft(root, methods, server, tmp_path):
     assert draft["In-Reply-To"] == draft["References"] == "<parcel-1@parcels.e2e.test>"
     assert draft.get_content().splitlines() == args["body"].splitlines()
     assert not draft.is_multipart()
+
+
+@needs_hermes
+def test_headless_keyring_does_not_block_other_inboxes(root, methods, tmp_path, monkeypatch):
+    paths = mail.Paths(root=root, home=tmp_path / "u")
+    paths.config.parent.mkdir(parents=True)
+    paths.config.write_text(_hand_made_toml())
+    binary = _their_bin(tmp_path, monkeypatch) / "himalaya"
+    binary.write_text(_KEYRING_HIMALAYA.format(log=tmp_path / "commands"))
+    binary.chmod(0o755)
+    monkeypatch.setattr(mail.platform, "system", lambda: "Linux")
+    monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    status = methods("status")
+    found = {row["name"]: row for row in status["found"]}
+    assert not status["himalaya"]["keyring_available"]
+    assert "unreadable" not in status and found["work"]["readable"]
+    assert not found["keys"]["readable"] and found["keys"]["reason"] == mail.KEYRING_HELP
+    refused = methods("adopt", {"address": "keys@e2e.test", "bots": ["default"]})
+    assert refused["code"] == "keyring_unavailable" and not paths.binary.exists()
+    assert mail.plain_reason("SS Error: object locked", None, "imap") == mail.KEYRING_HELP
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+    monkeypatch.setattr(mail.subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess([], 1))
+    assert not mail.keyring_available()
+
+
+@needs_archive
+def test_only_an_unchanged_receipted_install_can_be_upgraded(tmp_path, monkeypatch):
+    paths = mail.Paths(root=tmp_path, home=tmp_path / "u")
+    monkeypatch.setenv("PATH", str(paths.bin_dir))
+    assert mail.install_himalaya(paths)["source"] == "cedric"
+    receipt = paths.bin_dir / ".cedric-himalaya.json"
+    original = json.loads(receipt.read_text())
+    receipt.write_text(json.dumps(dict(original, asset="old")))
+    assert mail.install_himalaya(paths)["source"] == "cedric"
+    assert json.loads(receipt.read_text())["asset"] == original["asset"]
+    paths.binary.write_text("#!/bin/sh\necho 'himalaya v1.2.0 +imap'\n")
+    monkeypatch.setattr(mail, "_archive", lambda _: pytest.fail("must never download another copy"))
+    assert mail.install_himalaya(paths)["source"] == "theirs"
+    receipt.unlink()
+    assert mail.install_himalaya(paths)["source"] == "theirs"
+
+
+def test_which_accounts_need_the_keychain():
+    token = {"cmd": "print-token"}
+    assert mail._uses_keyring({"type": "password", "keyring": "work-imap"})
+    assert mail._uses_keyring({"type": "password"})  # himalaya looks in the keychain when nothing is given
+    assert not mail._uses_keyring({"type": "password", "cmd": "pass work"})
+    assert not mail._uses_keyring(None)
+    oauth = {"type": "oauth2", "client-id": "x"}
+    assert mail._uses_keyring(oauth)
+    assert mail._uses_keyring(dict(oauth, **{"access-token": token}))
+    # A public client has no secret: leaving it out isn't a keychain entry.
+    commands = dict(oauth, **{"access-token": token, "refresh-token": token})
+    assert not mail._uses_keyring(commands)
+    assert mail._uses_keyring(dict(commands, **{"client-secret": {"keyring": "work-secret"}}))
+
+
+@needs_archive
+def test_a_plugin_update_brings_cedric_s_himalaya_up_to_the_new_pins(tmp_path, monkeypatch):
+    paths = mail.Paths(root=tmp_path, home=tmp_path / "u")
+    monkeypatch.setenv("PATH", str(paths.bin_dir))
+    mail.refresh_himalaya(paths)
+    assert not paths.binary.exists()  # never a first copy
+    mail.install_himalaya(paths)
+    receipt = paths.bin_dir / ".cedric-himalaya.json"
+    pinned = json.loads(receipt.read_text())
+    receipt.write_text(json.dumps(dict(pinned, asset="old")))
+    before = paths.binary.stat().st_ino
+
+    # Offline: the copy that's here keeps working, unless it can't do what's asked.
+    def offline(_):
+        raise mail.MailError("offline")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mail, "_archive", offline)
+        mail.refresh_himalaya(paths)
+        mail.ready_himalaya(paths, set())
+        with pytest.raises(mail.MailError, match="offline"):
+            mail.ready_himalaya(paths, {"notmuch"})
+    assert paths.binary.stat().st_ino == before
+
+    mail.refresh_himalaya(paths)
+    assert json.loads(receipt.read_text())["asset"] == pinned["asset"] and paths.binary.stat().st_ino != before
+    # The user's own, in the same place: left alone.
+    receipt.unlink()
+    monkeypatch.setattr(mail, "_archive", lambda _: pytest.fail("never replaces the user's himalaya"))
+    mail.refresh_himalaya(paths)
+
+
+def test_a_bot_is_told_in_plain_words_that_a_sign_in_ended():
+    send = "printf 'To: a@b.test\\n\\nHi' | himalaya template send"
+    refused = "Error: \n   0: \x1b[91mcannot refresh access token\x1b[0m\n\nNote: Run with --debug"
+    said = mail.explain_output(send, refused)
+    assert "sign-in couldn't be renewed. Nothing was sent. Don't run it again" in said and said.endswith(refused)
+    # Reading's refresh, which can also run while a sent copy is saved: no claim about sending.
+    reading = ("Error: \n   0: cannot refresh oauth access token\n   1: cannot refresh oauth2 access token\n"
+               "   2: cannot refresh access token using the refresh token\n")
+    said = mail.explain_output("himalaya envelope list", reading)
+    assert "couldn't be renewed" in said and "Nothing was sent" not in said
+    # Anything else is left as it is: other errors, other commands, an email that quotes the words.
+    assert mail.explain_output(send, "Error: \n   0: cannot connect to smtp server using tls") is None
+    assert mail.explain_output("cat error.txt", refused) is None
+    assert mail.explain_output("himalaya message read 1", "Hi, it says cannot refresh access token") is None
+
+
+def test_a_bot_is_told_an_email_may_have_gone_when_the_connection_broke():
+    send = "printf 'To: a@b.test\\n\\nHi' | himalaya template send"
+    for broke in ("   0: cannot send message: request timed out",
+                  "   0: cannot send message\n   1: I/O error: Connection reset by peer (os error 54)",
+                  "   0: \x1b[91mcannot send message\x1b[0m\n   1: \x1b[91mUnparseable SMTP reply\x1b[0m",
+                  "   0: cannot send message\n   1: Connection timeout"):
+        output = f"Error: \n{broke}\n\nNote: Run with --debug"
+        said = mail.explain_output(send, output)
+        assert "may already have been sent" in said and "Don't send it again" in said and said.endswith(output)
+    # The server said no, or it never got as far as sending: himalaya's own words are enough.
+    for no in ("cannot send message\n   1: Unexpected reply: Code: 550, Enhanced code: 5.1.1, Message: no such user",
+               "cannot connect to smtp server using tls\n   1: I/O error: Connection refused (os error 61)"):
+        assert mail.explain_output(send, f"Error: \n   0: {no}") is None
+
+
+def test_keychain_and_sign_in_failures_say_what_to_do(tmp_path, monkeypatch):
+    assert mail.plain_reason("No matching entry found in secure storage", None, "imap") == mail.KEYRING_EMPTY
+    expired = mail.plain_reason("cannot refresh access token using the refresh token", None, "imap")
+    assert expired.startswith("Its Google or Microsoft sign-in couldn't be renewed")
+
+    def hangs(*args, **kwargs):
+        raise subprocess.TimeoutExpired("himalaya", 40)
+
+    monkeypatch.setattr(mail, "run_himalaya", hangs)
+    monkeypatch.setattr(mail.platform, "system", lambda: "Darwin")
+    result = mail.test_account(_paths(tmp_path), _account(), None, config=tmp_path / "c.toml", keychain=True)
+    assert result["reason"] == mail.KEYCHAIN_ASKS
+    result = mail.test_account(_paths(tmp_path), _account(), None, config=tmp_path / "c.toml")
+    assert result["reason"].startswith("Couldn't reach 127.0.0.1")

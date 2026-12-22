@@ -235,6 +235,14 @@ def register(ctx) -> None:
 
         ctx.register_hook("pre_tool_call", gate_mail)
 
+        def explain_mail(command="", output="", **kwargs):
+            # #464: a sign-in that couldn't be renewed, in plain words for the bot to pass on.
+            from . import mail
+
+            return mail.explain_output(command, output)
+
+        ctx.register_hook("transform_terminal_output", explain_mail)
+
     from . import apple_reminders
 
     apple_reminders.register(ctx, _active_profile_home)
@@ -587,7 +595,7 @@ def _start_scheduled(ctx) -> None:
     """The ``scheduled.*`` RPCs and the sender. RPCs run in the scope of the bot the app names, so
     each bot's queue is in its own plugin folder; the sender (``scheduled.Scheduler``) sends for every
     bot of this Hermes."""
-    from . import scheduled
+    from . import mail, scheduled
 
     try:
         home = _active_profile_home()
@@ -605,7 +613,10 @@ def _start_scheduled(ctx) -> None:
         if emit is not None and item.get("session_id"):
             emit(item["session_id"], "scheduled.changed", scheduled.event_payload(item))
 
-    sender = scheduled.Scheduler(root, notify=notify)
+    # #464: the sender runs once per gateway, so it's also what brings Cedric's own himalaya up to
+    # this plugin's pin after an update.
+    himalaya = mail.Paths(mail.install_root(home))
+    sender = scheduled.Scheduler(root, notify=notify, on_lead=lambda: mail.refresh_himalaya(himalaya))
 
     def store_here():
         return scheduled.ScheduledStore(scheduled.queue_path(_active_profile_home()))

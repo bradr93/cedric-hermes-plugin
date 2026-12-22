@@ -602,11 +602,14 @@ class Scheduler:
 
     def __init__(self, root: Path, *, clock: Callable[[], float] = time.time,
                  deliver_fn: Callable[..., dict] = deliver,
-                 notify: Optional[Callable[[Path, dict], None]] = None):
+                 notify: Optional[Callable[[Path, dict], None]] = None,
+                 on_lead: Optional[Callable[[], None]] = None):
         self.root = Path(root)
         self.clock = clock
         self.deliver_fn = deliver_fn
         self.notify = notify
+        #: Run once, on its own thread, by the one copy that holds the lock.
+        self.on_lead = on_lead
         self._wake = threading.Condition()
         self._stopping = False
         self._thread: Optional[threading.Thread] = None
@@ -698,6 +701,9 @@ class Scheduler:
                 if self._stopping:
                     return
             if self._take_lock():
+                if self.on_lead is not None:
+                    threading.Thread(target=self.on_lead, name="cedric-on-lead", daemon=True).start()
+                    self.on_lead = None
                 wake = self.tick()
                 delay = POLL_S if wake is None else min(POLL_S, max(0.0, wake - self.clock()))
             else:
