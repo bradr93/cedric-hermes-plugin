@@ -136,8 +136,9 @@ def one_emoji(value: Any) -> Optional[str]:
     if not text:
         return None
     # What's left when the parts that only dress an emoji are gone: skin tones, "draw as emoji",
-    # the keycap ring, flag tags, and whatever a joiner glues on.
-    bare = re.sub("‍.", "", re.sub("[︎️⃣\U0001f3fb-\U0001f3ff\U000e0020-\U000e007f]", "", text))
+    # the keycap ring, flag tags, and whatever a joiner glues on. The joiner is written as an
+    # escape: the bare character is invisible, and Hermes's install scan asks about it (#559).
+    bare = re.sub("\u200D.", "", re.sub("[︎️⃣\U0001f3fb-\U0001f3ff\U000e0020-\U000e007f]", "", text))
     flag = len(bare) == 2 and all("\U0001f1e6" <= c <= "\U0001f1ff" for c in bare)
     keycap = "⃣" in text and len(bare) == 1
     symbol = len(bare) == 1 and ord(bare) >= 0x203C and not bare.isalnum()

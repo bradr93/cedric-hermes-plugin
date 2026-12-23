@@ -1,5 +1,5 @@
 name: cedric
-version: 0.12.0
+version: 0.12.1
 manifest_version: 2
 api_version: 1
 description: "Pairs the Cedric iPhone app with this Hermes by QR code, manages paired devices, logs what each bot made for the app's Made tab, registers the app's push tokens with Cedric's push relay, turns on bot-to-bot handoffs, sends messages you scheduled in the app at their time, keeps each chat's pinned messages, links threads to messages, lets bots react to your messages and hear about your reactions, and lets bots read and tick reminders in the Apple lists you share."

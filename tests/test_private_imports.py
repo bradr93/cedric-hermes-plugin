@@ -53,6 +53,15 @@ def test_only_the_listed_private_imports_are_left():
     assert targets == UNAVOIDABLE
 
 
+def test_hermes_installs_it_without_asking():
+    """Hermes scans a plugin before it installs or updates it, and stops to ask on a caution (0.12.0
+    did, over an invisible character in reactions.py)."""
+    from hermes_cli.plugins_install_scan import format_scan_report, scan_plugin, should_allow_plugin_install
+
+    result = scan_plugin(PLUGIN_DIR)
+    assert should_allow_plugin_install(result)[0] is True, format_scan_report(result)
+
+
 # MARK: The four that stay
 
 @pytest.fixture
